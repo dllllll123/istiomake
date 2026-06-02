@@ -1,0 +1,101 @@
+diff --git a/pkg/log/options.go b/pkg/log/options.go
+index d3958fb0c3..4e91442be9 100644
+--- a/pkg/log/options.go
++++ b/pkg/log/options.go
+@@ -202,6 +202,43 @@ func convertScopedLevel(sl string) (string, Level, error) {
+ 	return s, level, nil
+ }
+ 
++func logLevelListString() string {
++	return fmt.Sprintf("[%s, %s, %s, %s, %s, %s]",
++		levelToString[DebugLevel],
++		levelToString[InfoLevel],
++		levelToString[WarnLevel],
++		levelToString[ErrorLevel],
++		levelToString[FatalLevel],
++		levelToString[NoneLevel])
++}
++
++func logScopeListString(allScopes map[string]*Scope) string {
++	keys := make([]string, 0, len(allScopes)+1)
++	for name := range allScopes {
++		keys = append(keys, name)
++	}
++	keys = append(keys, OverrideScopeName)
++	sort.Strings(keys)
++	return strings.Join(keys, ", ")
++}
++
++func logUsageStrings(levelListString string, allScopes map[string]*Scope) (string, string, string) {
++	if len(allScopes) <= 1 {
++		return fmt.Sprintf("The minimum logging level of messages to output,  can be one of %s", levelListString),
++			fmt.Sprintf("The minimum logging level at which stack traces are captured, can be one of %s", levelListString),
++			"Comma-separated list of scopes for which to include called information, scopes can be any of [default]"
++	}
++
++	scopeListString := logScopeListString(allScopes)
++	return fmt.Sprintf("Comma-separated minimum per-scope logging level of messages to output, in the form of "+
++		"<scope>:<level>,<scope>:<level>,... where scope can be one of [%s] and level can be one of %s",
++		scopeListString, levelListString),
++		fmt.Sprintf("Comma-separated minimum per-scope logging level at which stack traces are captured, in the form of "+
++			"<scope>:<level>,<scope:level>,... where scope can be one of [%s] and level can be one of %s",
++			scopeListString, levelListString),
++		fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", scopeListString)
++}
++
+ // AttachCobraFlags attaches a set of Cobra flags to the given Cobra command.
+ //
+ // Cobra is the command-line processor that Istio uses. This command attaches
+@@ -228,48 +265,11 @@ func (o *Options) AttachFlags(
+ 	boolVar(&o.JSONEncoding, "log_as_json", o.JSONEncoding,
+ 		"Whether to format output as JSON or in plain console-friendly format")
+ 
+-	levelListString := fmt.Sprintf("[%s, %s, %s, %s, %s, %s]",
+-		levelToString[DebugLevel],
+-		levelToString[InfoLevel],
+-		levelToString[WarnLevel],
+-		levelToString[ErrorLevel],
+-		levelToString[FatalLevel],
+-		levelToString[NoneLevel])
+-
+-	allScopes := Scopes()
+-	if len(allScopes) > 1 {
+-		keys := make([]string, 0, len(allScopes))
+-		for name := range allScopes {
+-			keys = append(keys, name)
+-		}
+-		keys = append(keys, OverrideScopeName)
+-		sort.Strings(keys)
+-		s := strings.Join(keys, ", ")
+-
+-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
+-			fmt.Sprintf("Comma-separated minimum per-scope logging level of messages to output, in the form of "+
+-				"<scope>:<level>,<scope>:<level>,... where scope can be one of [%s] and level can be one of %s",
+-				s, levelListString))
+-
+-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
+-			fmt.Sprintf("Comma-separated minimum per-scope logging level at which stack traces are captured, in the form of "+
+-				"<scope>:<level>,<scope:level>,... where scope can be one of [%s] and level can be one of %s",
+-				s, levelListString))
+-
+-		stringVar(&o.logCallers, "log_caller", o.logCallers,
+-			fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", s))
+-	} else {
+-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
+-			fmt.Sprintf("The minimum logging level of messages to output,  can be one of %s",
+-				levelListString))
+-
+-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
+-			fmt.Sprintf("The minimum logging level at which stack traces are captured, can be one of %s",
+-				levelListString))
++	outputLevelUsage, stackTraceLevelUsage, callerUsage := logUsageStrings(logLevelListString(), Scopes())
+ 
+-		stringVar(&o.logCallers, "log_caller", o.logCallers,
+-			"Comma-separated list of scopes for which to include called information, scopes can be any of [default]")
+-	}
++	stringVar(&o.outputLevels, "log_output_level", o.outputLevels, outputLevelUsage)
++	stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels, stackTraceLevelUsage)
++	stringVar(&o.logCallers, "log_caller", o.logCallers, callerUsage)
+ 
+ 	// NOTE: we don't currently expose a command-line option to control ErrorOutputPaths since it
+ 	// seems too esoteric.
