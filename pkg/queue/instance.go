@@ -31,6 +31,7 @@ type queueTask struct {
 	task        Task
 	enqueueTime time.Time
 	startTime   time.Time
+	retries     int
 }
 
 // Instance of work tickets processed using a rate-limiting loop
@@ -62,6 +63,8 @@ type queueImpl struct {
 	id           string
 	metrics      *queueMetrics
 	syncCallback func()
+	limitRetries bool
+	maxRetries   int
 }
 
 // NewQueue instantiates a queue with a processing function
@@ -90,14 +93,26 @@ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
 	}
 }
 
-func (q *queueImpl) Push(item Task) {
+// NewQueueWithRetries instantiates a queue with a processing function and a maximum number of retries.
+func NewQueueWithRetries(errorDelay time.Duration, maxRetries int) Instance {
+	q := NewQueueWithID(errorDelay, rand.String(10))
+	q.(*queueImpl).limitRetries = true
+	q.(*queueImpl).maxRetries = maxRetries
+	return q
+}
+
+func (q *queueImpl) pushTask(t *queueTask) {
 	q.cond.L.Lock()
 	defer q.cond.L.Unlock()
 	if !q.closing {
-		q.tasks = append(q.tasks, &queueTask{task: item, enqueueTime: time.Now()})
+		q.tasks = append(q.tasks, t)
 		q.metrics.depth.RecordInt(int64(len(q.tasks)))
 	}
 	q.cond.Signal()
+}
+
+func (q *queueImpl) Push(item Task) {
+	q.pushTask(&queueTask{task: item, enqueueTime: time.Now()})
 }
 
 func (q *queueImpl) Closed() <-chan struct{} {
@@ -139,11 +154,17 @@ func (q *queueImpl) processNextItem() bool {
 
 	// Run the task.
 	if err := task.task(); err != nil {
-		delay := q.delay
-		log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
-		time.AfterFunc(delay, func() {
-			q.Push(task.task)
-		})
+		task.retries++
+		if q.limitRetries && task.retries > q.maxRetries {
+			log.Errorf("Work item handle failed (%v), retry limit (%d) exceeded", err, q.maxRetries)
+		} else {
+			delay := q.delay
+			log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
+			time.AfterFunc(delay, func() {
+				task.enqueueTime = time.Now()
+				q.pushTask(task)
+			})
+		}
 	}
 	q.metrics.workDuration.Record(time.Since(task.startTime).Seconds())
 

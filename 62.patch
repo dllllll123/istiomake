@@ -1,0 +1,133 @@
+diff --git a/pkg/queue/instance.go b/pkg/queue/instance.go
+index bb831ff39f..5de81d798b 100644
+--- a/pkg/queue/instance.go
++++ b/pkg/queue/instance.go
+@@ -31,6 +31,7 @@ type queueTask struct {
+ 	task        Task
+ 	enqueueTime time.Time
+ 	startTime   time.Time
++	retries     int
+ }
+ 
+ // Instance of work tickets processed using a rate-limiting loop
+@@ -62,6 +63,8 @@ type queueImpl struct {
+ 	id           string
+ 	metrics      *queueMetrics
+ 	syncCallback func()
++	limitRetries bool
++	maxRetries   int
+ }
+ 
+ // NewQueue instantiates a queue with a processing function
+@@ -90,16 +93,28 @@ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
+ 	}
+ }
+ 
+-func (q *queueImpl) Push(item Task) {
++// NewQueueWithRetries instantiates a queue with a processing function and a maximum number of retries.
++func NewQueueWithRetries(errorDelay time.Duration, maxRetries int) Instance {
++	q := NewQueueWithID(errorDelay, rand.String(10))
++	q.(*queueImpl).limitRetries = true
++	q.(*queueImpl).maxRetries = maxRetries
++	return q
++}
++
++func (q *queueImpl) pushTask(t *queueTask) {
+ 	q.cond.L.Lock()
+ 	defer q.cond.L.Unlock()
+ 	if !q.closing {
+-		q.tasks = append(q.tasks, &queueTask{task: item, enqueueTime: time.Now()})
++		q.tasks = append(q.tasks, t)
+ 		q.metrics.depth.RecordInt(int64(len(q.tasks)))
+ 	}
+ 	q.cond.Signal()
+ }
+ 
++func (q *queueImpl) Push(item Task) {
++	q.pushTask(&queueTask{task: item, enqueueTime: time.Now()})
++}
++
+ func (q *queueImpl) Closed() <-chan struct{} {
+ 	return q.closed
+ }
+@@ -139,11 +154,17 @@ func (q *queueImpl) processNextItem() bool {
+ 
+ 	// Run the task.
+ 	if err := task.task(); err != nil {
+-		delay := q.delay
+-		log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
+-		time.AfterFunc(delay, func() {
+-			q.Push(task.task)
+-		})
++		task.retries++
++		if q.limitRetries && task.retries > q.maxRetries {
++			log.Errorf("Work item handle failed (%v), retry limit (%d) exceeded", err, q.maxRetries)
++		} else {
++			delay := q.delay
++			log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
++			time.AfterFunc(delay, func() {
++				task.enqueueTime = time.Now()
++				q.pushTask(task)
++			})
++		}
+ 	}
+ 	q.metrics.workDuration.Record(time.Since(task.startTime).Seconds())
+ 
+diff --git a/pkg/queue/instance_test.go b/pkg/queue/instance_test.go
+index bea41cfe3e..f52d6c0ec2 100644
+--- a/pkg/queue/instance_test.go
++++ b/pkg/queue/instance_test.go
+@@ -165,3 +165,53 @@ func TestSync(t *testing.T) {
+ 	close(stop)
+ 	assert.NoError(t, WaitForClose(q, time.Second))
+ }
++
++func TestRetryWithLimit_SuccessAfterFailure(t *testing.T) {
++	q := NewQueueWithRetries(1*time.Microsecond, 1)
++	stop := make(chan struct{})
++	defer close(stop)
++
++	wg := sync.WaitGroup{}
++	wg.Add(2)
++	failed := false
++	q.Push(func() error {
++		defer wg.Done()
++		if failed {
++			return nil
++		}
++		failed = true
++		return errors.New("fake error")
++	})
++
++	go q.Run(stop)
++
++	// wait for the task to run twice.
++	wg.Wait()
++}
++
++func TestRetryWithLimit_ExceedLimit(t *testing.T) {
++	q := NewQueueWithRetries(1*time.Microsecond, 1)
++	stop := make(chan struct{})
++	defer close(stop)
++
++	wg := sync.WaitGroup{}
++	wg.Add(2)
++	var runs atomic.Int32
++	q.Push(func() error {
++		r := runs.Inc()
++		if r <= 2 {
++			wg.Done()
++		}
++		return errors.New("fake error")
++	})
++
++	go q.Run(stop)
++
++	wg.Wait()
++
++	// Wait a bit to ensure it doesn't run a third time.
++	time.Sleep(50 * time.Millisecond)
++	if runs.Load() != 2 {
++		t.Errorf("expected task to run 2 times, but ran %d times", runs.Load())
++	}
++}

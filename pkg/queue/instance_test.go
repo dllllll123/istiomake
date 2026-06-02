@@ -165,3 +165,53 @@ func TestSync(t *testing.T) {
 	close(stop)
 	assert.NoError(t, WaitForClose(q, time.Second))
 }
+
+func TestRetryWithLimit_SuccessAfterFailure(t *testing.T) {
+	q := NewQueueWithRetries(1*time.Microsecond, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	wg := sync.WaitGroup{}
+	wg.Add(2)
+	failed := false
+	q.Push(func() error {
+		defer wg.Done()
+		if failed {
+			return nil
+		}
+		failed = true
+		return errors.New("fake error")
+	})
+
+	go q.Run(stop)
+
+	// wait for the task to run twice.
+	wg.Wait()
+}
+
+func TestRetryWithLimit_ExceedLimit(t *testing.T) {
+	q := NewQueueWithRetries(1*time.Microsecond, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	wg := sync.WaitGroup{}
+	wg.Add(2)
+	var runs atomic.Int32
+	q.Push(func() error {
+		r := runs.Inc()
+		if r <= 2 {
+			wg.Done()
+		}
+		return errors.New("fake error")
+	})
+
+	go q.Run(stop)
+
+	wg.Wait()
+
+	// Wait a bit to ensure it doesn't run a third time.
+	time.Sleep(50 * time.Millisecond)
+	if runs.Load() != 2 {
+		t.Errorf("expected task to run 2 times, but ran %d times", runs.Load())
+	}
+}
