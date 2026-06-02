@@ -1,0 +1,184 @@
+diff --git a/pkg/queue/instance.go b/pkg/queue/instance.go
+index bb831ff39f..83a3661a5b 100644
+--- a/pkg/queue/instance.go
++++ b/pkg/queue/instance.go
+@@ -31,6 +31,7 @@ type queueTask struct {
+ 	task        Task
+ 	enqueueTime time.Time
+ 	startTime   time.Time
++	retries     int
+ }
+ 
+ // Instance of work tickets processed using a rate-limiting loop
+@@ -51,12 +52,13 @@ type Instance interface {
+ }
+ 
+ type queueImpl struct {
+-	delay     time.Duration
+-	tasks     []*queueTask
+-	cond      *sync.Cond
+-	closing   bool
+-	closed    chan struct{}
+-	closeOnce *sync.Once
++	delay      time.Duration
++	maxRetries int
++	tasks      []*queueTask
++	cond       *sync.Cond
++	closing    bool
++	closed     chan struct{}
++	closeOnce  *sync.Once
+ 	// initialSync indicates the queue has initially "synced".
+ 	initialSync  *atomic.Bool
+ 	id           string
+@@ -66,19 +68,28 @@ type queueImpl struct {
+ 
+ // NewQueue instantiates a queue with a processing function
+ func NewQueue(errorDelay time.Duration) Instance {
+-	return NewQueueWithID(errorDelay, rand.String(10))
++	return newQueue(errorDelay, rand.String(10), -1)
++}
++
++func NewQueueWithRetries(errorDelay time.Duration, maxRetries int) Instance {
++	return newQueue(errorDelay, rand.String(10), maxRetries)
+ }
+ 
+ // NewQueue instantiates a queue with a processing function
+ func NewWithSync(f func(), name string) Instance {
+-	q := NewQueueWithID(time.Second, name)
++	q := newQueue(time.Second, name, -1)
+ 	q.(*queueImpl).syncCallback = f
+ 	return q
+ }
+ 
+ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
++	return newQueue(errorDelay, name, -1)
++}
++
++func newQueue(errorDelay time.Duration, name string, maxRetries int) Instance {
+ 	return &queueImpl{
+ 		delay:       errorDelay,
++		maxRetries:  maxRetries,
+ 		tasks:       make([]*queueTask, 0),
+ 		closing:     false,
+ 		closed:      make(chan struct{}),
+@@ -91,10 +102,15 @@ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
+ }
+ 
+ func (q *queueImpl) Push(item Task) {
++	q.pushTask(&queueTask{task: item})
++}
++
++func (q *queueImpl) pushTask(task *queueTask) {
+ 	q.cond.L.Lock()
+ 	defer q.cond.L.Unlock()
+ 	if !q.closing {
+-		q.tasks = append(q.tasks, &queueTask{task: item, enqueueTime: time.Now()})
++		task.enqueueTime = time.Now()
++		q.tasks = append(q.tasks, task)
+ 		q.metrics.depth.RecordInt(int64(len(q.tasks)))
+ 	}
+ 	q.cond.Signal()
+@@ -139,11 +155,16 @@ func (q *queueImpl) processNextItem() bool {
+ 
+ 	// Run the task.
+ 	if err := task.task(); err != nil {
+-		delay := q.delay
+-		log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
+-		time.AfterFunc(delay, func() {
+-			q.Push(task.task)
+-		})
++		if q.maxRetries < 0 || task.retries < q.maxRetries {
++			delay := q.delay
++			log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
++			retryTask := &queueTask{task: task.task, retries: task.retries + 1}
++			time.AfterFunc(delay, func() {
++				q.pushTask(retryTask)
++			})
++		} else {
++			log.Infof("Work item handle failed (%v), retry limit %d reached", err, q.maxRetries)
++		}
+ 	}
+ 	q.metrics.workDuration.Record(time.Since(task.startTime).Seconds())
+ 
+diff --git a/pkg/queue/instance_test.go b/pkg/queue/instance_test.go
+index bea41cfe3e..08ce204f1d 100644
+--- a/pkg/queue/instance_test.go
++++ b/pkg/queue/instance_test.go
+@@ -67,27 +67,61 @@ func TestOrdering(t *testing.T) {
+ }
+ 
+ func TestRetry(t *testing.T) {
+-	q := NewQueue(1 * time.Microsecond)
+-	stop := make(chan struct{})
+-	defer close(stop)
+-
+-	// Push a task that fails the first time and retries.
+-	wg := sync.WaitGroup{}
+-	wg.Add(2)
+-	failed := false
+-	q.Push(func() error {
+-		defer wg.Done()
+-		if failed {
++	t.Run("default queue retries until success", func(t *testing.T) {
++		q := NewQueue(1 * time.Microsecond)
++		stop := make(chan struct{})
++		attempts := atomic.NewInt32(0)
++		success := make(chan struct{})
++		q.Push(func() error {
++			attempt := attempts.Inc()
++			if attempt == 1 {
++				return errors.New("fake error")
++			}
++			close(success)
+ 			return nil
++		})
++
++		go q.Run(stop)
++
++		select {
++		case <-success:
++		case <-time.After(time.Second):
++			t.Fatal("timed out waiting for retry to succeed")
+ 		}
+-		failed = true
+-		return errors.New("fake error")
++
++		assert.Equal(t, attempts.Load(), int32(2))
++		close(stop)
++		assert.NoError(t, WaitForClose(q, time.Second))
+ 	})
+ 
+-	go q.Run(stop)
++	t.Run("stops after max retries", func(t *testing.T) {
++		q := NewQueueWithRetries(1*time.Millisecond, 1)
++		stop := make(chan struct{})
++		attempts := make(chan struct{}, 3)
++		q.Push(func() error {
++			attempts <- struct{}{}
++			return errors.New("fake error")
++		})
+ 
+-	// wait for the task to run twice.
+-	wg.Wait()
++		go q.Run(stop)
++
++		for i := 0; i < 2; i++ {
++			select {
++			case <-attempts:
++			case <-time.After(time.Second):
++				t.Fatal("timed out waiting for retry attempts")
++			}
++		}
++
++		select {
++		case <-attempts:
++			t.Fatal("task retried more times than expected")
++		case <-time.After(20 * time.Millisecond):
++		}
++
++		close(stop)
++		assert.NoError(t, WaitForClose(q, time.Second))
++	})
+ }
+ 
+ func TestResourceFree(t *testing.T) {

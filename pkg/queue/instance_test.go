@@ -67,27 +67,61 @@ func TestOrdering(t *testing.T) {
 }
 
 func TestRetry(t *testing.T) {
-	q := NewQueue(1 * time.Microsecond)
-	stop := make(chan struct{})
-	defer close(stop)
-
-	// Push a task that fails the first time and retries.
-	wg := sync.WaitGroup{}
-	wg.Add(2)
-	failed := false
-	q.Push(func() error {
-		defer wg.Done()
-		if failed {
+	t.Run("default queue retries until success", func(t *testing.T) {
+		q := NewQueue(1 * time.Microsecond)
+		stop := make(chan struct{})
+		attempts := atomic.NewInt32(0)
+		success := make(chan struct{})
+		q.Push(func() error {
+			attempt := attempts.Inc()
+			if attempt == 1 {
+				return errors.New("fake error")
+			}
+			close(success)
 			return nil
+		})
+
+		go q.Run(stop)
+
+		select {
+		case <-success:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for retry to succeed")
 		}
-		failed = true
-		return errors.New("fake error")
+
+		assert.Equal(t, attempts.Load(), int32(2))
+		close(stop)
+		assert.NoError(t, WaitForClose(q, time.Second))
 	})
 
-	go q.Run(stop)
+	t.Run("stops after max retries", func(t *testing.T) {
+		q := NewQueueWithRetries(1*time.Millisecond, 1)
+		stop := make(chan struct{})
+		attempts := make(chan struct{}, 3)
+		q.Push(func() error {
+			attempts <- struct{}{}
+			return errors.New("fake error")
+		})
 
-	// wait for the task to run twice.
-	wg.Wait()
+		go q.Run(stop)
+
+		for i := 0; i < 2; i++ {
+			select {
+			case <-attempts:
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for retry attempts")
+			}
+		}
+
+		select {
+		case <-attempts:
+			t.Fatal("task retried more times than expected")
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		close(stop)
+		assert.NoError(t, WaitForClose(q, time.Second))
+	})
 }
 
 func TestResourceFree(t *testing.T) {

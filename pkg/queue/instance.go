@@ -31,6 +31,7 @@ type queueTask struct {
 	task        Task
 	enqueueTime time.Time
 	startTime   time.Time
+	retries     int
 }
 
 // Instance of work tickets processed using a rate-limiting loop
@@ -51,12 +52,13 @@ type Instance interface {
 }
 
 type queueImpl struct {
-	delay     time.Duration
-	tasks     []*queueTask
-	cond      *sync.Cond
-	closing   bool
-	closed    chan struct{}
-	closeOnce *sync.Once
+	delay      time.Duration
+	maxRetries int
+	tasks      []*queueTask
+	cond       *sync.Cond
+	closing    bool
+	closed     chan struct{}
+	closeOnce  *sync.Once
 	// initialSync indicates the queue has initially "synced".
 	initialSync  *atomic.Bool
 	id           string
@@ -66,19 +68,28 @@ type queueImpl struct {
 
 // NewQueue instantiates a queue with a processing function
 func NewQueue(errorDelay time.Duration) Instance {
-	return NewQueueWithID(errorDelay, rand.String(10))
+	return newQueue(errorDelay, rand.String(10), -1)
+}
+
+func NewQueueWithRetries(errorDelay time.Duration, maxRetries int) Instance {
+	return newQueue(errorDelay, rand.String(10), maxRetries)
 }
 
 // NewQueue instantiates a queue with a processing function
 func NewWithSync(f func(), name string) Instance {
-	q := NewQueueWithID(time.Second, name)
+	q := newQueue(time.Second, name, -1)
 	q.(*queueImpl).syncCallback = f
 	return q
 }
 
 func NewQueueWithID(errorDelay time.Duration, name string) Instance {
+	return newQueue(errorDelay, name, -1)
+}
+
+func newQueue(errorDelay time.Duration, name string, maxRetries int) Instance {
 	return &queueImpl{
 		delay:       errorDelay,
+		maxRetries:  maxRetries,
 		tasks:       make([]*queueTask, 0),
 		closing:     false,
 		closed:      make(chan struct{}),
@@ -91,10 +102,15 @@ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
 }
 
 func (q *queueImpl) Push(item Task) {
+	q.pushTask(&queueTask{task: item})
+}
+
+func (q *queueImpl) pushTask(task *queueTask) {
 	q.cond.L.Lock()
 	defer q.cond.L.Unlock()
 	if !q.closing {
-		q.tasks = append(q.tasks, &queueTask{task: item, enqueueTime: time.Now()})
+		task.enqueueTime = time.Now()
+		q.tasks = append(q.tasks, task)
 		q.metrics.depth.RecordInt(int64(len(q.tasks)))
 	}
 	q.cond.Signal()
@@ -139,11 +155,16 @@ func (q *queueImpl) processNextItem() bool {
 
 	// Run the task.
 	if err := task.task(); err != nil {
-		delay := q.delay
-		log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
-		time.AfterFunc(delay, func() {
-			q.Push(task.task)
-		})
+		if q.maxRetries < 0 || task.retries < q.maxRetries {
+			delay := q.delay
+			log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
+			retryTask := &queueTask{task: task.task, retries: task.retries + 1}
+			time.AfterFunc(delay, func() {
+				q.pushTask(retryTask)
+			})
+		} else {
+			log.Infof("Work item handle failed (%v), retry limit %d reached", err, q.maxRetries)
+		}
 	}
 	q.metrics.workDuration.Record(time.Since(task.startTime).Seconds())
 
