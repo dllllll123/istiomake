@@ -15,6 +15,7 @@
 package wasm
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -943,6 +944,94 @@ func TestAllInsecureServer(t *testing.T) {
 	if gotFilePath != wantFilePath {
 		t.Errorf("Wasm module local file path got %v, want %v", gotFilePath, wantFilePath)
 	}
+}
+
+func TestWasmFileCache(t *testing.T) {
+	wasmBinary := append(wasmHeader, []byte("file-wasm-plugin")...)
+	wasmSha := sha256.Sum256(wasmBinary)
+	wasmCheckSum := hex.EncodeToString(wasmSha[:])
+
+	t.Run("valid wasm file", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		wasmFilePath := filepath.Join(tmpDir, "test.wasm")
+		if err := os.WriteFile(wasmFilePath, wasmBinary, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		fileURL := "file://" + wasmFilePath
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		gotFilePath, err := cache.Get(fileURL, GetOptions{
+			Checksum:        wasmCheckSum,
+			ResourceName:    "namespace.resource",
+			ResourceVersion: "0",
+			RequestTimeout:  time.Second * 10,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantFilePath := generateModulePath(t, cache.dir, moduleNameFromURL(fileURL), fmt.Sprintf("%s.wasm", wasmCheckSum))
+		if gotFilePath != wantFilePath {
+			t.Errorf("got %v, want %v", gotFilePath, wantFilePath)
+		}
+
+		gotData, err := os.ReadFile(gotFilePath)
+		if err != nil {
+			t.Fatalf("failed to read cached file: %v", err)
+		}
+		if !bytes.Equal(gotData, wasmBinary) {
+			t.Errorf("cached file content mismatch")
+		}
+	})
+
+	t.Run("file not found", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		nonExistentFile := filepath.Join(tmpDir, "nonexistent.wasm")
+		fileURL := "file://" + nonExistentFile
+
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		_, err := cache.Get(fileURL, GetOptions{
+			Checksum:        wasmCheckSum,
+			ResourceName:    "namespace.resource",
+			ResourceVersion: "0",
+			RequestTimeout:  time.Second * 10,
+		})
+		if err == nil {
+			t.Fatal("expected error for non-existent file, got nil")
+		}
+		if !strings.Contains(err.Error(), "failed to read local Wasm file") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("checksum mismatch", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		wasmFilePath := filepath.Join(tmpDir, "test.wasm")
+		if err := os.WriteFile(wasmFilePath, wasmBinary, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		fileURL := "file://" + wasmFilePath
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		_, err := cache.Get(fileURL, GetOptions{
+			Checksum:        "wrongchecksum",
+			ResourceName:    "namespace.resource",
+			ResourceVersion: "0",
+			RequestTimeout:  time.Second * 10,
+		})
+		if err == nil {
+			t.Fatal("expected checksum mismatch error, got nil")
+		}
+		if !strings.Contains(err.Error(), "has checksum") || !strings.Contains(err.Error(), "which does not match") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
 }
 
 func generateModulePath(t *testing.T, baseDir, resourceName, filename string) string {
