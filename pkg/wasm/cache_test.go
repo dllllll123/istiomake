@@ -657,6 +657,55 @@ func TestWasmCache(t *testing.T) {
 	* could not parse as oci variant: number of layers must be 2 but got 1`,
 			wantVisitServer: true,
 		},
+		{
+			name:                   "file url valid wasm",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               "", // Will be set below after creating temp file
+			getOptions: GetOptions{
+				Checksum:       httpDataCheckSum,
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: "", checksum: httpDataCheckSum}: {modulePath: httpDataCheckSum + ".wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{
+				"": {checksum: httpDataCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+			},
+			wantFileName:    fmt.Sprintf("%s.wasm", httpDataCheckSum),
+			wantVisitServer: false,
+		},
+		{
+			name:                   "file url not found",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               "file:///nonexistent/path/to/module.wasm",
+			getOptions: GetOptions{
+				RequestTimeout: time.Second * 10,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  "could not read Wasm module from local file",
+			wantVisitServer:     false,
+		},
+		{
+			name:                   "file url checksum mismatch",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               "", // Will be set below after creating temp file
+			getOptions: GetOptions{
+				Checksum:       "wrongchecksum",
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  "has checksum",
+			wantVisitServer:     false,
+		},
 	}
 
 	for _, c := range cases {
@@ -669,6 +718,29 @@ func TestWasmCache(t *testing.T) {
 			if c.wasmModuleExpiry != 0 {
 				options.ModuleExpiry = c.wasmModuleExpiry
 			}
+
+			fetchURL := c.fetchURL
+			if strings.HasPrefix(fetchURL, "file://") || (fetchURL == "" && c.name == "file url valid wasm") || (fetchURL == "" && c.name == "file url checksum mismatch") {
+				tmpFilePath := filepath.Join(tmpDir, "test.wasm")
+				if err := os.WriteFile(tmpFilePath, httpData, 0o644); err != nil {
+					t.Fatalf("failed to create temp wasm file: %v", err)
+				}
+				fetchURL = "file://" + tmpFilePath
+				if c.name == "file url valid wasm" {
+					c.wantCachedModules = map[moduleKey]*cacheEntry{
+						{name: fetchURL, checksum: httpDataCheckSum}: {modulePath: httpDataCheckSum + ".wasm"},
+					}
+					c.wantCachedChecksums = map[string]*checksumEntry{
+						fetchURL: {checksum: httpDataCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+					}
+				}
+				if c.name == "file url checksum mismatch" {
+					actualSha := sha256.Sum256(httpData)
+					actualCheckSum := hex.EncodeToString(actualSha[:])
+					c.wantErrorMsgPrefix = fmt.Sprintf("module downloaded from %s has checksum %s, which does not match", fetchURL, actualCheckSum)
+				}
+			}
+
 			cache := NewLocalFileCache(tmpDir, options)
 			cache.httpFetcher.initialBackoff = time.Microsecond
 			defer close(cache.stopChan)
@@ -691,7 +763,7 @@ func TestWasmCache(t *testing.T) {
 					cache.modules[mkey].referencingURLs = sets.New[string]()
 				}
 
-				if moduleNameFromURL(c.fetchURL) == k.name && c.getOptions.Checksum == k.checksum {
+				if moduleNameFromURL(fetchURL) == k.name && c.getOptions.Checksum == k.checksum {
 					cacheHitKey = &mkey
 				}
 			}
@@ -710,7 +782,7 @@ func TestWasmCache(t *testing.T) {
 			if c.getOptions.PullSecret == nil {
 				c.getOptions.PullSecret = []byte{}
 			}
-			gotFilePath, gotErr := cache.Get(c.fetchURL, c.getOptions)
+			gotFilePath, gotErr := cache.Get(fetchURL, c.getOptions)
 			serverVisited := atomic.LoadInt32(&tsNumRequest) > 0
 
 			if c.checkPurgeTimeout > 0 {
@@ -761,7 +833,7 @@ func TestWasmCache(t *testing.T) {
 
 			cache.mux.Unlock()
 
-			wantFilePath := generateModulePath(t, tmpDir, moduleNameFromURL(c.fetchURL), c.wantFileName)
+			wantFilePath := generateModulePath(t, tmpDir, moduleNameFromURL(fetchURL), c.wantFileName)
 			if c.wantErrorMsgPrefix != "" {
 				if gotErr == nil {
 					t.Errorf("Wasm module cache lookup got no error, want error prefix `%v`", c.wantErrorMsgPrefix)

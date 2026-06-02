@@ -232,6 +232,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 	var b []byte         // Byte array of Wasm binary.
 	var dChecksum string // Hex-Encoded sha256 checksum of binary.
 	var binaryFetcher func() ([]byte, error)
+	var sha [sha256.Size]byte
 	insecure := c.allowInsecure(u.Host)
 
 	ctx, cancel := context.WithTimeout(context.Background(), opts.RequestTimeout)
@@ -246,7 +247,7 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		}
 
 		// Get sha256 checksum and check if it is the same as provided one.
-		sha := sha256.Sum256(b)
+		sha = sha256.Sum256(b)
 		dChecksum = hex.EncodeToString(sha[:])
 	case "oci":
 		imgFetcherOps := ImageFetcherOption{
@@ -262,6 +263,15 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 			wasmRemoteFetchCount.With(resultTag.Value(manifestFailure)).Increment()
 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
 		}
+	case "file":
+		b, err = os.ReadFile(u.Path)
+		if err != nil {
+			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
+			return nil, fmt.Errorf("could not read Wasm module from local file: %v", err)
+		}
+
+		sha = sha256.Sum256(b)
+		dChecksum = hex.EncodeToString(sha[:])
 	default:
 		return nil, fmt.Errorf("unsupported Wasm module downloading URL scheme: %v", u.Scheme)
 	}
