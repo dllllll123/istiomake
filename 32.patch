@@ -1,0 +1,64 @@
+diff --git a/pkg/log/options.go b/pkg/log/options.go
+index d3958fb0c3..80c9b70c13 100644
+--- a/pkg/log/options.go
++++ b/pkg/log/options.go
+@@ -236,6 +236,7 @@ func (o *Options) AttachFlags(
+ 		levelToString[FatalLevel],
+ 		levelToString[NoneLevel])
+ 
++	var s string
+ 	allScopes := Scopes()
+ 	if len(allScopes) > 1 {
+ 		keys := make([]string, 0, len(allScopes))
+@@ -244,33 +245,29 @@ func (o *Options) AttachFlags(
+ 		}
+ 		keys = append(keys, OverrideScopeName)
+ 		sort.Strings(keys)
+-		s := strings.Join(keys, ", ")
+-
+-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
+-			fmt.Sprintf("Comma-separated minimum per-scope logging level of messages to output, in the form of "+
+-				"<scope>:<level>,<scope>:<level>,... where scope can be one of [%s] and level can be one of %s",
+-				s, levelListString))
+-
+-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
+-			fmt.Sprintf("Comma-separated minimum per-scope logging level at which stack traces are captured, in the form of "+
+-				"<scope>:<level>,<scope:level>,... where scope can be one of [%s] and level can be one of %s",
+-				s, levelListString))
++		s = strings.Join(keys, ", ")
++	}
+ 
+-		stringVar(&o.logCallers, "log_caller", o.logCallers,
+-			fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", s))
+-	} else {
+-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
+-			fmt.Sprintf("The minimum logging level of messages to output,  can be one of %s",
+-				levelListString))
++	stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
++		formatLevelUsage("level of messages to output", "  ", "<scope>:<level>,<scope>:<level>", s, levelListString))
+ 
+-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
+-			fmt.Sprintf("The minimum logging level at which stack traces are captured, can be one of %s",
+-				levelListString))
++	stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
++		formatLevelUsage("level at which stack traces are captured", " ", "<scope>:<level>,<scope:level>", s, levelListString))
+ 
+-		stringVar(&o.logCallers, "log_caller", o.logCallers,
+-			"Comma-separated list of scopes for which to include called information, scopes can be any of [default]")
++	callerUsage := "Comma-separated list of scopes for which to include called information, scopes can be any of [default]"
++	if s != "" {
++		callerUsage = fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", s)
+ 	}
++	stringVar(&o.logCallers, "log_caller", o.logCallers, callerUsage)
+ 
+ 	// NOTE: we don't currently expose a command-line option to control ErrorOutputPaths since it
+ 	// seems too esoteric.
+ }
++
++func formatLevelUsage(desc, singleSpace, example, scopes, levels string) string {
++	if scopes == "" {
++		return fmt.Sprintf("The minimum logging %s,%scan be one of %s", desc, singleSpace, levels)
++	}
++	return fmt.Sprintf("Comma-separated minimum per-scope logging %s, in the form of %s,... "+
++		"where scope can be one of [%s] and level can be one of %s", desc, example, scopes, levels)
++}
