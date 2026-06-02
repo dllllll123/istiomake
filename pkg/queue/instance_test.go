@@ -165,3 +165,56 @@ func TestSync(t *testing.T) {
 	close(stop)
 	assert.NoError(t, WaitForClose(q, time.Second))
 }
+
+func TestRetrySuccessAfterFailure(t *testing.T) {
+	q := NewQueueWithRetries(1*time.Microsecond, 3)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	// Push a task that fails the first time and retries, then succeeds.
+	wg := sync.WaitGroup{}
+	wg.Add(2)
+	failed := atomic.NewBool(false)
+	q.Push(func() error {
+		defer wg.Done()
+		if !failed.Load() {
+			failed.Store(true)
+			return errors.New("fake error")
+		}
+		return nil
+	})
+
+	go q.Run(stop)
+
+	// wait for the task to run twice.
+	wg.Wait()
+}
+
+func TestMaxRetries(t *testing.T) {
+	const maxRetries = 2
+	q := NewQueueWithRetries(1*time.Microsecond, maxRetries)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	// Push a task that always fails
+	wg := sync.WaitGroup{}
+	attempts := atomic.NewInt32(0)
+	// We expect it to run maxRetries times
+	wg.Add(maxRetries)
+	q.Push(func() error {
+		attempts.Inc()
+		wg.Done()
+		return errors.New("always fails")
+	})
+
+	go q.Run(stop)
+
+	// Wait for the task to run maxRetries times
+	wg.Wait()
+
+	// Wait a little more to make sure it doesn't retry again
+	time.Sleep(50 * time.Millisecond)
+
+	// Should only have maxRetries attempts
+	assert.Equal(t, int(attempts.Load()), maxRetries)
+}
