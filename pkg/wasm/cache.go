@@ -262,6 +262,22 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 			wasmRemoteFetchCount.With(resultTag.Value(manifestFailure)).Increment()
 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
 		}
+	case "file":
+		// Read the Wasm module from local file system.
+		filePath := u.Path
+		// Handle Windows paths correctly
+		if filePath != "" && filePath[0] == '/' && len(filePath) > 2 && filePath[2] == ':' {
+			filePath = filePath[1:]
+		}
+		b, err = os.ReadFile(filePath)
+		if err != nil {
+			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
+			return nil, err
+		}
+
+		// Get sha256 checksum and check if it is the same as provided one.
+		sha := sha256.Sum256(b)
+		dChecksum = hex.EncodeToString(sha[:])
 	default:
 		return nil, fmt.Errorf("unsupported Wasm module downloading URL scheme: %v", u.Scheme)
 	}

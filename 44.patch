@@ -1,0 +1,132 @@
+diff --git a/pkg/wasm/cache.go b/pkg/wasm/cache.go
+index 81006615fd..9d26f1d91c 100644
+--- a/pkg/wasm/cache.go
++++ b/pkg/wasm/cache.go
+@@ -262,6 +262,22 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
+ 			wasmRemoteFetchCount.With(resultTag.Value(manifestFailure)).Increment()
+ 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
+ 		}
++	case "file":
++		// Read the Wasm module from local file system.
++		filePath := u.Path
++		// Handle Windows paths correctly
++		if filePath != "" && filePath[0] == '/' && len(filePath) > 2 && filePath[2] == ':' {
++			filePath = filePath[1:]
++		}
++		b, err = os.ReadFile(filePath)
++		if err != nil {
++			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
++			return nil, err
++		}
++
++		// Get sha256 checksum and check if it is the same as provided one.
++		sha := sha256.Sum256(b)
++		dChecksum = hex.EncodeToString(sha[:])
+ 	default:
+ 		return nil, fmt.Errorf("unsupported Wasm module downloading URL scheme: %v", u.Scheme)
+ 	}
+diff --git a/pkg/wasm/cache_test.go b/pkg/wasm/cache_test.go
+index 0795cb2ec9..91ea3dc4fe 100644
+--- a/pkg/wasm/cache_test.go
++++ b/pkg/wasm/cache_test.go
+@@ -957,3 +957,100 @@ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) st
+ 	}
+ 	return filepath.Join(moduleDir, filename)
+ }
++
++func TestWasmCacheFileProtocol(t *testing.T) {
++	tmpDir := t.TempDir()
++	cache := NewLocalFileCache(tmpDir, defaultOptions())
++	defer close(cache.stopChan)
++
++	// Create test files
++	validWasmData := append(wasmHeader, []byte("test data")...)
++	validWasmFilePath := filepath.Join(tmpDir, "valid.wasm")
++	if err := os.WriteFile(validWasmFilePath, validWasmData, 0o644); err != nil {
++		t.Fatalf("failed to write valid wasm file: %v", err)
++	}
++
++	invalidWasmData := []byte("invalid data")
++	invalidWasmFilePath := filepath.Join(tmpDir, "invalid.wasm")
++	if err := os.WriteFile(invalidWasmFilePath, invalidWasmData, 0o644); err != nil {
++		t.Fatalf("failed to write invalid wasm file: %v", err)
++	}
++
++	validWasmSha := sha256.Sum256(validWasmData)
++	validWasmChecksum := hex.EncodeToString(validWasmSha[:])
++
++	testCases := []struct {
++		name               string
++		filePath           string
++		checksum           string
++		expectError        bool
++		errorMsgContains   string
++	}{
++		{
++			name:               "valid wasm file with checksum",
++			filePath:           validWasmFilePath,
++			checksum:           validWasmChecksum,
++			expectError:        false,
++		},
++		{
++			name:               "valid wasm file without checksum",
++			filePath:           validWasmFilePath,
++			checksum:           "",
++			expectError:        false,
++		},
++		{
++			name:               "file not found",
++			filePath:           filepath.Join(tmpDir, "nonexistent.wasm"),
++			checksum:           "",
++			expectError:        true,
++			errorMsgContains:   "no such file or directory",
++		},
++		{
++			name:               "checksum mismatch",
++			filePath:           validWasmFilePath,
++			checksum:           "wrongchecksum",
++			expectError:        true,
++			errorMsgContains:   "which does not match",
++		},
++		{
++			name:               "invalid wasm header",
++			filePath:           invalidWasmFilePath,
++			checksum:           "",
++			expectError:        true,
++			errorMsgContains:   "is invalid",
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			// Construct file:// URL
++			fileURL := "file://" + tc.filePath
++
++			// Get the module
++			gotPath, err := cache.Get(fileURL, GetOptions{
++				Checksum:       tc.checksum,
++				ResourceName:   "namespace.resource",
++				RequestTimeout: time.Second * 10,
++			})
++
++			if tc.expectError {
++				if err == nil {
++					t.Errorf("expect error but got none")
++				} else if tc.errorMsgContains != "" && !strings.Contains(err.Error(), tc.errorMsgContains) {
++					t.Errorf("expect error contains %q but got %q", tc.errorMsgContains, err.Error())
++				}
++			} else {
++				if err != nil {
++					t.Errorf("unexpected error: %v", err)
++				}
++				if gotPath == "" {
++					t.Errorf("got empty path")
++				}
++				// Verify the file exists
++				if _, err := os.Stat(gotPath); err != nil {
++					t.Errorf("cached file does not exist: %v", err)
++				}
++			}
++		})
++	}
++}
