@@ -1,0 +1,102 @@
+diff --git a/pkg/wasm/cache.go b/pkg/wasm/cache.go
+index 81006615fd..ccb7b57fdc 100644
+--- a/pkg/wasm/cache.go
++++ b/pkg/wasm/cache.go
+@@ -262,6 +262,16 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
+ 			wasmRemoteFetchCount.With(resultTag.Value(manifestFailure)).Increment()
+ 			return nil, fmt.Errorf("could not fetch Wasm OCI image: %v", err)
+ 		}
++	case "file":
++		b, err = os.ReadFile(u.Path)
++		if err != nil {
++			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
++			return nil, fmt.Errorf("could not fetch Wasm local file: %v", err)
++		}
++
++		// Get sha256 checksum and check if it is the same as provided one.
++		sha := sha256.Sum256(b)
++		dChecksum = hex.EncodeToString(sha[:])
+ 	default:
+ 		return nil, fmt.Errorf("unsupported Wasm module downloading URL scheme: %v", u.Scheme)
+ 	}
+diff --git a/pkg/wasm/cache_test.go b/pkg/wasm/cache_test.go
+index 0795cb2ec9..80d25f73b0 100644
+--- a/pkg/wasm/cache_test.go
++++ b/pkg/wasm/cache_test.go
+@@ -91,6 +91,18 @@ func TestWasmCache(t *testing.T) {
+ 	cacheHitSha := sha256.Sum256([]byte("cachehit"))
+ 	cacheHitSum := hex.EncodeToString(cacheHitSha[:])
+ 
++	// Create a temporary file for file:// scheme testing
++	fileWasmDir := t.TempDir()
++	fileWasmPath := filepath.Join(fileWasmDir, "test.wasm")
++	fileWasmData := append(wasmHeader, []byte("file data")...)
++	if err := os.WriteFile(fileWasmPath, fileWasmData, 0o644); err != nil {
++		t.Fatal(err)
++	}
++	// Use absolute path with file://
++	fileWasmURL := "file://" + fileWasmPath
++	fileWasmSha := sha256.Sum256(fileWasmData)
++	fileWasmCheckSum := hex.EncodeToString(fileWasmSha[:])
++
+ 	cases := []struct {
+ 		name                   string
+ 		initialCachedModules   map[moduleKey]cacheEntry
+@@ -657,6 +669,57 @@ func TestWasmCache(t *testing.T) {
+ 	* could not parse as oci variant: number of layers must be 2 but got 1`,
+ 			wantVisitServer: true,
+ 		},
++		{
++			name:                   "fetch local file valid",
++			initialCachedModules:   map[moduleKey]cacheEntry{},
++			initialCachedChecksums: map[string]*checksumEntry{},
++			fetchURL:               fileWasmURL,
++			getOptions: GetOptions{
++				Checksum:        fileWasmCheckSum,
++				ResourceName:    "namespace.resource",
++				ResourceVersion: "0",
++				RequestTimeout:  time.Second * 10,
++			},
++			wantCachedModules: map[moduleKey]*cacheEntry{
++				{name: fileWasmURL, checksum: fileWasmCheckSum}: {modulePath: fileWasmCheckSum + ".wasm"},
++			},
++			wantCachedChecksums: map[string]*checksumEntry{
++				fileWasmURL: {checksum: fileWasmCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
++			},
++			wantFileName:    fmt.Sprintf("%s.wasm", fileWasmCheckSum),
++			wantVisitServer: false,
++		},
++		{
++			name:                   "fetch local file not found",
++			initialCachedModules:   map[moduleKey]cacheEntry{},
++			initialCachedChecksums: map[string]*checksumEntry{},
++			fetchURL:               "file:///not-exist.wasm",
++			getOptions: GetOptions{
++				ResourceName:    "namespace.resource",
++				ResourceVersion: "0",
++				RequestTimeout:  time.Second * 10,
++			},
++			wantCachedModules:   map[moduleKey]*cacheEntry{},
++			wantCachedChecksums: map[string]*checksumEntry{},
++			wantErrorMsgPrefix:  "could not fetch Wasm local file:",
++			wantVisitServer:     false,
++		},
++		{
++			name:                   "fetch local file wrong checksum",
++			initialCachedModules:   map[moduleKey]cacheEntry{},
++			initialCachedChecksums: map[string]*checksumEntry{},
++			fetchURL:               fileWasmURL,
++			getOptions: GetOptions{
++				Checksum:        "wrongchecksum",
++				ResourceName:    "namespace.resource",
++				ResourceVersion: "0",
++				RequestTimeout:  time.Second * 10,
++			},
++			wantCachedModules:   map[moduleKey]*cacheEntry{},
++			wantCachedChecksums: map[string]*checksumEntry{},
++			wantErrorMsgPrefix:  fmt.Sprintf("module downloaded from %v has checksum %v, which does not match: wrongchecksum", fileWasmURL, fileWasmCheckSum),
++			wantVisitServer:     false,
++		},
+ 	}
+ 
+ 	for _, c := range cases {

@@ -91,6 +91,18 @@ func TestWasmCache(t *testing.T) {
 	cacheHitSha := sha256.Sum256([]byte("cachehit"))
 	cacheHitSum := hex.EncodeToString(cacheHitSha[:])
 
+	// Create a temporary file for file:// scheme testing
+	fileWasmDir := t.TempDir()
+	fileWasmPath := filepath.Join(fileWasmDir, "test.wasm")
+	fileWasmData := append(wasmHeader, []byte("file data")...)
+	if err := os.WriteFile(fileWasmPath, fileWasmData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Use absolute path with file://
+	fileWasmURL := "file://" + fileWasmPath
+	fileWasmSha := sha256.Sum256(fileWasmData)
+	fileWasmCheckSum := hex.EncodeToString(fileWasmSha[:])
+
 	cases := []struct {
 		name                   string
 		initialCachedModules   map[moduleKey]cacheEntry
@@ -656,6 +668,57 @@ func TestWasmCache(t *testing.T) {
 	* could not parse as compat variant: invalid media type application/vnd.oci.image.layer.v1.tar (expect application/vnd.oci.image.layer.v1.tar+gzip)
 	* could not parse as oci variant: number of layers must be 2 but got 1`,
 			wantVisitServer: true,
+		},
+		{
+			name:                   "fetch local file valid",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               fileWasmURL,
+			getOptions: GetOptions{
+				Checksum:        fileWasmCheckSum,
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: fileWasmURL, checksum: fileWasmCheckSum}: {modulePath: fileWasmCheckSum + ".wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{
+				fileWasmURL: {checksum: fileWasmCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+			},
+			wantFileName:    fmt.Sprintf("%s.wasm", fileWasmCheckSum),
+			wantVisitServer: false,
+		},
+		{
+			name:                   "fetch local file not found",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               "file:///not-exist.wasm",
+			getOptions: GetOptions{
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  "could not fetch Wasm local file:",
+			wantVisitServer:     false,
+		},
+		{
+			name:                   "fetch local file wrong checksum",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               fileWasmURL,
+			getOptions: GetOptions{
+				Checksum:        "wrongchecksum",
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules:   map[moduleKey]*cacheEntry{},
+			wantCachedChecksums: map[string]*checksumEntry{},
+			wantErrorMsgPrefix:  fmt.Sprintf("module downloaded from %v has checksum %v, which does not match: wrongchecksum", fileWasmURL, fileWasmCheckSum),
+			wantVisitServer:     false,
 		},
 	}
 
