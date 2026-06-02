@@ -248,6 +248,18 @@ func (c *LocalFileCache) getOrFetch(key cacheKey, opts GetOptions) (*cacheEntry,
 		// Get sha256 checksum and check if it is the same as provided one.
 		sha := sha256.Sum256(b)
 		dChecksum = hex.EncodeToString(sha[:])
+	case "file":
+		if u.Host != "" && u.Host != "localhost" {
+			return nil, fmt.Errorf("unsupported Wasm module file URL host: %v", u.Host)
+		}
+		b, err = os.ReadFile(u.Path)
+		if err != nil {
+			wasmRemoteFetchCount.With(resultTag.Value(downloadFailure)).Increment()
+			return nil, fmt.Errorf("could not read Wasm module from file %s: %v", u.Path, err)
+		}
+
+		sha := sha256.Sum256(b)
+		dChecksum = hex.EncodeToString(sha[:])
 	case "oci":
 		imgFetcherOps := ImageFetcherOption{
 			Insecure: insecure,

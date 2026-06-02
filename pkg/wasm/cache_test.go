@@ -781,6 +781,129 @@ func TestWasmCache(t *testing.T) {
 	}
 }
 
+func TestWasmCacheFileURL(t *testing.T) {
+	newFileURL := func(t *testing.T, data []byte) (string, string) {
+		t.Helper()
+		sourceDir := t.TempDir()
+		sourcePath := filepath.Join(sourceDir, "module.wasm")
+		if err := os.WriteFile(sourcePath, data, 0o644); err != nil {
+			t.Fatalf("failed to write source Wasm module: %v", err)
+		}
+		return (&url.URL{Scheme: "file", Path: sourcePath}).String(), sourcePath
+	}
+
+	t.Run("valid wasm", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		wasmBinary := append(wasmHeader, []byte("file-data")...)
+		fetchURL, _ := newFileURL(t, wasmBinary)
+		sha := sha256.Sum256(wasmBinary)
+		checksum := hex.EncodeToString(sha[:])
+
+		gotFilePath, err := cache.Get(fetchURL, GetOptions{
+			ResourceName:    "namespace.resource",
+			ResourceVersion: "0",
+			RequestTimeout:  time.Second * 10,
+		})
+		if err != nil {
+			t.Fatalf("Wasm module cache lookup got unexpected error: %v", err)
+		}
+
+		wantFilePath := generateModulePath(t, tmpDir, moduleNameFromURL(fetchURL), fmt.Sprintf("%s.wasm", checksum))
+		if gotFilePath != wantFilePath {
+			t.Fatalf("Wasm module local file path got %v, want %v", gotFilePath, wantFilePath)
+		}
+
+		gotBinary, err := os.ReadFile(gotFilePath)
+		if err != nil {
+			t.Fatalf("failed to read cached Wasm module: %v", err)
+		}
+		if diff := cmp.Diff(wasmBinary, gotBinary); diff != "" {
+			t.Fatalf("unexpected cached Wasm module bytes (-want +got):\n%v", diff)
+		}
+
+		cache.mux.Lock()
+		if diff := cmp.Diff(map[moduleKey]*cacheEntry{
+			{name: moduleNameFromURL(fetchURL), checksum: checksum}: {modulePath: wantFilePath},
+		}, cache.modules,
+			cmpopts.IgnoreFields(cacheEntry{}, "last", "referencingURLs"),
+			cmp.AllowUnexported(cacheEntry{}),
+		); diff != "" {
+			cache.mux.Unlock()
+			t.Fatalf("unexpected module cache: (-want, +got)\n%v", diff)
+		}
+		if diff := cmp.Diff(map[string]*checksumEntry{
+			fetchURL: {checksum: checksum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+		}, cache.checksums,
+			cmp.AllowUnexported(checksumEntry{}),
+		); diff != "" {
+			cache.mux.Unlock()
+			t.Fatalf("unexpected checksums: (-want, +got)\n%v", diff)
+		}
+		cache.mux.Unlock()
+	})
+
+	t.Run("local file does not exist", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		missingPath := filepath.Join(t.TempDir(), "missing.wasm")
+		fetchURL := (&url.URL{Scheme: "file", Path: missingPath}).String()
+
+		_, err := cache.Get(fetchURL, GetOptions{RequestTimeout: time.Second * 10})
+		if err == nil {
+			t.Fatal("Wasm module cache lookup got no error, want missing file error")
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("could not read Wasm module from file %s", missingPath)) {
+			t.Fatalf("Wasm module cache lookup got error %v, want missing file error", err)
+		}
+
+		cache.mux.Lock()
+		defer cache.mux.Unlock()
+		if len(cache.modules) != 0 {
+			t.Fatalf("unexpected module cache entries: %v", cache.modules)
+		}
+		if len(cache.checksums) != 0 {
+			t.Fatalf("unexpected checksum cache entries: %v", cache.checksums)
+		}
+	})
+
+	t.Run("checksum mismatch", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cache := NewLocalFileCache(tmpDir, defaultOptions())
+		defer close(cache.stopChan)
+
+		wasmBinary := append(wasmHeader, []byte("file-data")...)
+		fetchURL, _ := newFileURL(t, wasmBinary)
+		sha := sha256.Sum256(wasmBinary)
+		checksum := hex.EncodeToString(sha[:])
+
+		_, err := cache.Get(fetchURL, GetOptions{
+			Checksum:       "wrongchecksum",
+			RequestTimeout: time.Second * 10,
+		})
+		if err == nil {
+			t.Fatal("Wasm module cache lookup got no error, want checksum mismatch error")
+		}
+		wantError := fmt.Sprintf("module downloaded from %v has checksum %s, which does not match: wrongchecksum", fetchURL, checksum)
+		if !strings.Contains(err.Error(), wantError) {
+			t.Fatalf("Wasm module cache lookup got error %v, want error containing %v", err, wantError)
+		}
+
+		cache.mux.Lock()
+		defer cache.mux.Unlock()
+		if len(cache.modules) != 0 {
+			t.Fatalf("unexpected module cache entries: %v", cache.modules)
+		}
+		if len(cache.checksums) != 0 {
+			t.Fatalf("unexpected checksum cache entries: %v", cache.checksums)
+		}
+	})
+}
+
 func setupOCIRegistry(t *testing.T, host string) (dockerImageDigest, invalidOCIImageDigest string) {
 	// Push *compat* variant docker image (others are well tested in imagefetcher's test and the behavior is consistent).
 	ref := fmt.Sprintf("%s/test/valid/docker:v0.1.0", host)
