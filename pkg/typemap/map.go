@@ -41,3 +41,16 @@ func Get[T any](t TypeMap) *T {
 	}
 	return nil
 }
+
+func Has[T any](t TypeMap) bool {
+	_, f := t.inner[reflect.TypeFor[T]()]
+	return f
+}
+
+func Delete[T any](t TypeMap) bool {
+	_, f := t.inner[reflect.TypeFor[T]()]
+	if f {
+		delete(t.inner, reflect.TypeFor[T]())
+	}
+	return f
+}

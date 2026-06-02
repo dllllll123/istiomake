@@ -50,3 +50,50 @@ func TestTypeMap(t *testing.T) {
 	assert.Equal(t, typemap.Get[*TestStruct](tm), ptr.Of(&TestStruct{Field: "pointer"}))
 	assert.Equal(t, typemap.Get[TestInterface[string]](tm), ptr.Of(TestInterface[string](TestStruct{Field: "interface"})))
 }
+
+func TestHas(t *testing.T) {
+	tm := typemap.NewTypeMap()
+	typemap.Set(tm, 1)
+	typemap.Set(tm, "string")
+	typemap.Set(tm, &TestStruct{Field: "pointer"})
+	typemap.Set[TestInterface[string]](tm, TestStruct{Field: "interface"})
+
+	assert.Equal(t, typemap.Has[int](tm), true)
+	assert.Equal(t, typemap.Has[string](tm), true)
+	assert.Equal(t, typemap.Has[*TestStruct](tm), true)
+	assert.Equal(t, typemap.Has[TestInterface[string]](tm), true)
+	assert.Equal(t, typemap.Has[int32](tm), false)
+	assert.Equal(t, typemap.Has[float64](tm), false)
+	assert.Equal(t, typemap.Has[TestInterface[int]](tm), false)
+}
+
+func TestDelete(t *testing.T) {
+	tm := typemap.NewTypeMap()
+	typemap.Set(tm, 1)
+	typemap.Set(tm, "string")
+	typemap.Set(tm, &TestStruct{Field: "pointer"})
+	typemap.Set[TestInterface[string]](tm, TestStruct{Field: "interface"})
+
+	assert.Equal(t, typemap.Delete[int](tm), true)
+	assert.Equal(t, typemap.Has[int](tm), false)
+	assert.Equal(t, typemap.Get[int](tm), (*int)(nil))
+
+	assert.Equal(t, typemap.Delete[string](tm), true)
+	assert.Equal(t, typemap.Has[string](tm), false)
+
+	assert.Equal(t, typemap.Delete[*TestStruct](tm), true)
+	assert.Equal(t, typemap.Has[*TestStruct](tm), false)
+
+	assert.Equal(t, typemap.Delete[TestInterface[string]](tm), true)
+	assert.Equal(t, typemap.Has[TestInterface[string]](tm), false)
+
+	assert.Equal(t, typemap.Delete[int32](tm), false)
+}
+
+func TestDeleteTwice(t *testing.T) {
+	tm := typemap.NewTypeMap()
+	typemap.Set(tm, 1)
+
+	assert.Equal(t, typemap.Delete[int](tm), true)
+	assert.Equal(t, typemap.Delete[int](tm), false)
+}
