@@ -49,4 +49,32 @@ func TestTypeMap(t *testing.T) {
 	assert.Equal(t, typemap.Get[string](tm), ptr.Of("string"))
 	assert.Equal(t, typemap.Get[*TestStruct](tm), ptr.Of(&TestStruct{Field: "pointer"}))
 	assert.Equal(t, typemap.Get[TestInterface[string]](tm), ptr.Of(TestInterface[string](TestStruct{Field: "interface"})))
+
+	// Has basic type
+	assert.Equal(t, typemap.Has[int](tm), true)
+	// Has non-existent type
+	assert.Equal(t, typemap.Has[float64](tm), false)
+	// Has pointer type
+	assert.Equal(t, typemap.Has[*TestStruct](tm), true)
+	// Has interface type
+	assert.Equal(t, typemap.Has[TestInterface[string]](tm), true)
+
+	// Delete basic type
+	assert.Equal(t, typemap.Delete[int](tm), true)
+	assert.Equal(t, typemap.Has[int](tm), false)
+	assert.Equal(t, typemap.Get[int](tm), nil)
+
+	// Repeated delete
+	assert.Equal(t, typemap.Delete[int](tm), false)
+
+	// Delete pointer type
+	assert.Equal(t, typemap.Delete[*TestStruct](tm), true)
+	assert.Equal(t, typemap.Has[*TestStruct](tm), false)
+
+	// Delete interface type
+	assert.Equal(t, typemap.Delete[TestInterface[string]](tm), true)
+	assert.Equal(t, typemap.Has[TestInterface[string]](tm), false)
+
+	// Delete non-existent type
+	assert.Equal(t, typemap.Delete[float32](tm), false)
 }
