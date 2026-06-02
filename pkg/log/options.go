@@ -215,6 +215,20 @@ func (o *Options) AttachCobraFlags(cmd *cobra.Command) {
 		cmd.PersistentFlags().BoolVar)
 }
 
+func scopeListHelpString() string {
+	allScopes := Scopes()
+	if len(allScopes) <= 1 {
+		return ""
+	}
+	keys := make([]string, 0, len(allScopes))
+	for name := range allScopes {
+		keys = append(keys, name)
+	}
+	keys = append(keys, OverrideScopeName)
+	sort.Strings(keys)
+	return strings.Join(keys, ", ")
+}
+
 // AttachFlags allows attaching of flags through a set of lambda functions.
 func (o *Options) AttachFlags(
 	stringArrayVar func(p *[]string, name string, value []string, usage string),
@@ -236,40 +250,28 @@ func (o *Options) AttachFlags(
 		levelToString[FatalLevel],
 		levelToString[NoneLevel])
 
-	allScopes := Scopes()
-	if len(allScopes) > 1 {
-		keys := make([]string, 0, len(allScopes))
-		for name := range allScopes {
-			keys = append(keys, name)
-		}
-		keys = append(keys, OverrideScopeName)
-		sort.Strings(keys)
-		s := strings.Join(keys, ", ")
+	scopes := scopeListHelpString()
 
-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
-			fmt.Sprintf("Comma-separated minimum per-scope logging level of messages to output, in the form of "+
-				"<scope>:<level>,<scope>:<level>,... where scope can be one of [%s] and level can be one of %s",
-				s, levelListString))
-
-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
-			fmt.Sprintf("Comma-separated minimum per-scope logging level at which stack traces are captured, in the form of "+
-				"<scope>:<level>,<scope:level>,... where scope can be one of [%s] and level can be one of %s",
-				s, levelListString))
-
-		stringVar(&o.logCallers, "log_caller", o.logCallers,
-			fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", s))
+	var outputLevelUsage, stackTraceLevelUsage, logCallerUsage string
+	if scopes != "" {
+		outputLevelUsage = fmt.Sprintf("Comma-separated minimum per-scope logging level of messages to output, in the form of "+
+			"<scope>:<level>,<scope>:<level>,... where scope can be one of [%s] and level can be one of %s",
+			scopes, levelListString)
+		stackTraceLevelUsage = fmt.Sprintf("Comma-separated minimum per-scope logging level at which stack traces are captured, in the form of "+
+			"<scope>:<level>,<scope:level>,... where scope can be one of [%s] and level can be one of %s",
+			scopes, levelListString)
+		logCallerUsage = fmt.Sprintf("Comma-separated list of scopes for which to include caller information, scopes can be any of [%s]", scopes)
 	} else {
-		stringVar(&o.outputLevels, "log_output_level", o.outputLevels,
-			fmt.Sprintf("The minimum logging level of messages to output,  can be one of %s",
-				levelListString))
-
-		stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels,
-			fmt.Sprintf("The minimum logging level at which stack traces are captured, can be one of %s",
-				levelListString))
-
-		stringVar(&o.logCallers, "log_caller", o.logCallers,
-			"Comma-separated list of scopes for which to include called information, scopes can be any of [default]")
+		outputLevelUsage = fmt.Sprintf("The minimum logging level of messages to output,  can be one of %s",
+			levelListString)
+		stackTraceLevelUsage = fmt.Sprintf("The minimum logging level at which stack traces are captured, can be one of %s",
+			levelListString)
+		logCallerUsage = "Comma-separated list of scopes for which to include called information, scopes can be any of [default]"
 	}
+
+	stringVar(&o.outputLevels, "log_output_level", o.outputLevels, outputLevelUsage)
+	stringVar(&o.stackTraceLevels, "log_stacktrace_level", o.stackTraceLevels, stackTraceLevelUsage)
+	stringVar(&o.logCallers, "log_caller", o.logCallers, logCallerUsage)
 
 	// NOTE: we don't currently expose a command-line option to control ErrorOutputPaths since it
 	// seems too esoteric.
