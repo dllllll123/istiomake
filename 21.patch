@@ -1,0 +1,54 @@
+diff --git a/pkg/typemap/map.go b/pkg/typemap/map.go
+index 174bf4d4ba..b7615d0f40 100644
+--- a/pkg/typemap/map.go
++++ b/pkg/typemap/map.go
+@@ -41,3 +41,17 @@ func Get[T any](t TypeMap) *T {
+ 	}
+ 	return nil
+ }
++
++func Has[T any](t TypeMap) bool {
++	_, f := t.inner[reflect.TypeFor[T]()]
++	return f
++}
++
++func Delete[T any](t TypeMap) bool {
++	typ := reflect.TypeFor[T]()
++	if _, f := t.inner[typ]; !f {
++		return false
++	}
++	delete(t.inner, typ)
++	return true
++}
+diff --git a/pkg/typemap/map_test.go b/pkg/typemap/map_test.go
+index d056602a39..0c5966527f 100644
+--- a/pkg/typemap/map_test.go
++++ b/pkg/typemap/map_test.go
+@@ -49,4 +49,27 @@ func TestTypeMap(t *testing.T) {
+ 	assert.Equal(t, typemap.Get[string](tm), ptr.Of("string"))
+ 	assert.Equal(t, typemap.Get[*TestStruct](tm), ptr.Of(&TestStruct{Field: "pointer"}))
+ 	assert.Equal(t, typemap.Get[TestInterface[string]](tm), ptr.Of(TestInterface[string](TestStruct{Field: "interface"})))
++	assert.Equal(t, typemap.Has[int](tm), true)
++	assert.Equal(t, typemap.Has[*TestStruct](tm), true)
++	assert.Equal(t, typemap.Has[TestInterface[string]](tm), true)
++	assert.Equal(t, typemap.Has[bool](tm), false)
++
++	assert.Equal(t, typemap.Delete[int](tm), true)
++	assert.Equal(t, typemap.Has[int](tm), false)
++	assert.Equal(t, typemap.Get[int](tm), (*int)(nil))
++	assert.Equal(t, typemap.Delete[int](tm), false)
++
++	assert.Equal(t, typemap.Delete[*TestStruct](tm), true)
++	assert.Equal(t, typemap.Has[*TestStruct](tm), false)
++	assert.Equal(t, typemap.Get[*TestStruct](tm), (**TestStruct)(nil))
++	assert.Equal(t, typemap.Delete[*TestStruct](tm), false)
++
++	assert.Equal(t, typemap.Delete[TestInterface[string]](tm), true)
++	assert.Equal(t, typemap.Has[TestInterface[string]](tm), false)
++	assert.Equal(t, typemap.Get[TestInterface[string]](tm), (*TestInterface[string])(nil))
++	assert.Equal(t, typemap.Delete[TestInterface[string]](tm), false)
++
++	assert.Equal(t, typemap.Delete[bool](tm), false)
++	assert.Equal(t, typemap.Get[string](tm), ptr.Of("string"))
++	assert.Equal(t, typemap.Get[int32](tm), ptr.Of(int32(2)))
+ }
