@@ -1,0 +1,92 @@
+diff --git a/pkg/wasm/cache.go b/pkg/wasm/cache.go
+index 81006615fd..2050ad477a 100644
+--- a/pkg/wasm/cache.go
++++ b/pkg/wasm/cache.go
+@@ -189,7 +189,7 @@ func getModulePath(baseDir string, mkey moduleKey) (string, error) {
+ 	sha := sha256.Sum256([]byte(mkey.name))
+ 	hashedName := hex.EncodeToString(sha[:])
+ 	moduleDir := filepath.Join(baseDir, hashedName)
+-	if err := os.Mkdir(moduleDir, 0o755); err != nil && !os.IsExist(err) {
++	if err := os.MkdirAll(moduleDir, 0o755); err != nil {
+ 		return "", err
+ 	}
+ 	return filepath.Join(moduleDir, fmt.Sprintf("%s.wasm", mkey.checksum)), nil
+diff --git a/pkg/wasm/cache_test.go b/pkg/wasm/cache_test.go
+index 0795cb2ec9..09d36885f6 100644
+--- a/pkg/wasm/cache_test.go
++++ b/pkg/wasm/cache_test.go
+@@ -945,6 +945,74 @@ func TestAllInsecureServer(t *testing.T) {
+ 	}
+ }
+ 
++func TestWasmCacheWithNonexistentCacheDir(t *testing.T) {
++	httpData := append(wasmHeader, []byte("data")...)
++	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Write(httpData)
++	}))
++	defer ts.Close()
++
++	httpDataSha := sha256.Sum256(httpData)
++	httpDataCheckSum := hex.EncodeToString(httpDataSha[:])
++
++	cases := []struct {
++		name        string
++		cacheDir    func(t *testing.T) string
++		wantErr     bool
++	}{
++		{
++			name: "nonexistent nested subdir",
++			cacheDir: func(t *testing.T) string {
++				return filepath.Join(t.TempDir(), "not", "yet", "existing")
++			},
++			wantErr: false,
++		},
++		{
++			name: "nonexistent single subdir",
++			cacheDir: func(t *testing.T) string {
++				return filepath.Join(t.TempDir(), "missing")
++			},
++			wantErr: false,
++		},
++	}
++
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			cacheDir := c.cacheDir(t)
++			cache := NewLocalFileCache(cacheDir, defaultOptions())
++			cache.httpFetcher.initialBackoff = time.Microsecond
++			defer close(cache.stopChan)
++
++			gotFilePath, gotErr := cache.Get(ts.URL, GetOptions{
++				Checksum:        httpDataCheckSum,
++				ResourceName:    "namespace.resource",
++				ResourceVersion: "0",
++				RequestTimeout:  time.Second * 10,
++				PullSecret:      []byte{},
++			})
++
++			if c.wantErr {
++				if gotErr == nil {
++					t.Errorf("expected error, got nil")
++				}
++				return
++			}
++			if gotErr != nil {
++				t.Fatalf("unexpected error: %v", gotErr)
++			}
++
++			wantFilePath := generateModulePath(t, cacheDir, moduleNameFromURL(ts.URL), fmt.Sprintf("%s.wasm", httpDataCheckSum))
++			if gotFilePath != wantFilePath {
++				t.Errorf("file path got %v, want %v", gotFilePath, wantFilePath)
++			}
++
++			if _, err := os.Stat(gotFilePath); err != nil {
++				t.Errorf("wasm module file does not exist at %v: %v", gotFilePath, err)
++			}
++		})
++	}
++}
++
+ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) string {
+ 	t.Helper()
+ 	sha := sha256.Sum256([]byte(resourceName))
