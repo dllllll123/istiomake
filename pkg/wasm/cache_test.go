@@ -957,3 +957,44 @@ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) st
 	}
 	return filepath.Join(moduleDir, filename)
 }
+
+func TestWasmCacheNonExistentDir(t *testing.T) {
+	// Setup http server
+	httpData := append(wasmHeader, []byte("data")...)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(httpData)
+	}))
+	defer ts.Close()
+	httpDataSha := sha256.Sum256(httpData)
+	httpDataCheckSum := hex.EncodeToString(httpDataSha[:])
+
+	// 使用 t.TempDir() 创建一个基础目录，然后在其下创建一个不存在的子目录作为缓存根目录
+	tmpBaseDir := t.TempDir()
+	nonExistentCacheDir := filepath.Join(tmpBaseDir, "non-existent", "nested", "dir")
+
+	// 验证缓存目录不存在
+	_, err := os.Stat(nonExistentCacheDir)
+	if !os.IsNotExist(err) {
+		t.Fatalf("cache dir %s should not exist yet", nonExistentCacheDir)
+	}
+
+	options := defaultOptions()
+	cache := NewLocalFileCache(nonExistentCacheDir, options)
+	defer close(cache.stopChan)
+
+	// 调用 Get，这应该能够成功创建目录并缓存模块
+	gotFilePath, gotErr := cache.Get(ts.URL, GetOptions{
+		Checksum:        httpDataCheckSum,
+		ResourceName:    "namespace.resource",
+		ResourceVersion: "0",
+		RequestTimeout:  time.Second * 10,
+	})
+	if gotErr != nil {
+		t.Fatalf("failed to download Wasm module to non-existent dir: %v", gotErr)
+	}
+
+	// 验证文件确实被创建了
+	if _, err := os.Stat(gotFilePath); err != nil {
+		t.Fatalf("Wasm module file not created at %s: %v", gotFilePath, err)
+	}
+}
