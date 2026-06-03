@@ -93,6 +93,7 @@ func TestWasmCache(t *testing.T) {
 
 	cases := []struct {
 		name                   string
+		cacheDirSuffix         string
 		initialCachedModules   map[moduleKey]cacheEntry
 		initialCachedChecksums map[string]*checksumEntry
 		fetchURL               string
@@ -108,6 +109,27 @@ func TestWasmCache(t *testing.T) {
 	}{
 		{
 			name:                   "cache miss",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               ts.URL,
+			getOptions: GetOptions{
+				Checksum:        httpDataCheckSum,
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: ts.URL, checksum: httpDataCheckSum}: {modulePath: httpDataCheckSum + ".wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{
+				ts.URL: {checksum: httpDataCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+			},
+			wantFileName:    fmt.Sprintf("%s.wasm", httpDataCheckSum),
+			wantVisitServer: true,
+		},
+		{
+			name:                   "cache dir does not exist",
+			cacheDirSuffix:         "not-exist-dir",
 			initialCachedModules:   map[moduleKey]cacheEntry{},
 			initialCachedChecksums: map[string]*checksumEntry{},
 			fetchURL:               ts.URL,
@@ -662,6 +684,9 @@ func TestWasmCache(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
+			if c.cacheDirSuffix != "" {
+				tmpDir = filepath.Join(tmpDir, c.cacheDirSuffix)
+			}
 			options := defaultOptions()
 			if c.purgeInterval != 0 {
 				options.PurgeInterval = c.purgeInterval
@@ -950,7 +975,7 @@ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) st
 	sha := sha256.Sum256([]byte(resourceName))
 	moduleDir := filepath.Join(baseDir, hex.EncodeToString(sha[:]))
 	if _, err := os.Stat(moduleDir); errors.Is(err, os.ErrNotExist) {
-		err := os.Mkdir(moduleDir, 0o755)
+		err := os.MkdirAll(moduleDir, 0o755)
 		if err != nil {
 			t.Fatalf("failed to create module dir %s: %v", moduleDir, err)
 		}
