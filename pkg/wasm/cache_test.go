@@ -957,3 +957,59 @@ func generateModulePath(t *testing.T, baseDir, resourceName, filename string) st
 	}
 	return filepath.Join(moduleDir, filename)
 }
+
+func TestWasmCacheNonExistentDir(t *testing.T) {
+	httpData := append(wasmHeader, []byte("data")...)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(httpData)
+	}))
+	defer ts.Close()
+
+	httpDataSha := sha256.Sum256(httpData)
+	httpDataCheckSum := hex.EncodeToString(httpDataSha[:])
+
+	cases := []struct {
+		name      string
+		cacheDir  string
+		wantError bool
+	}{
+		{
+			name:      "nonexistent cache dir",
+			cacheDir:  filepath.Join(t.TempDir(), "nonexistent", "cache"),
+			wantError: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cache := NewLocalFileCache(c.cacheDir, defaultOptions())
+			defer close(cache.stopChan)
+
+			gotFilePath, gotErr := cache.Get(ts.URL, GetOptions{
+				Checksum:        httpDataCheckSum,
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			})
+
+			if c.wantError {
+				if gotErr == nil {
+					t.Errorf("expected error but got none")
+				}
+			} else {
+				if gotErr != nil {
+					t.Fatalf("unexpected error: %v", gotErr)
+				}
+
+				wantFilePath := generateModulePath(t, c.cacheDir, ts.URL, fmt.Sprintf("%s.wasm", httpDataCheckSum))
+				if gotFilePath != wantFilePath {
+					t.Errorf("Wasm module local file path got %v, want %v", gotFilePath, wantFilePath)
+				}
+
+				if _, err := os.Stat(gotFilePath); err != nil {
+					t.Errorf("Wasm module file was not created on disk: %v", err)
+				}
+			}
+		})
+	}
+}
