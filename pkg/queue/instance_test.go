@@ -165,3 +165,46 @@ func TestSync(t *testing.T) {
 	close(stop)
 	assert.NoError(t, WaitForClose(q, time.Second))
 }
+
+func TestRetryThenSuccess(t *testing.T) {
+	q := NewQueueWithMaxRetries(1*time.Millisecond, 3)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	wg := sync.WaitGroup{}
+	wg.Add(2)
+	attempts := atomic.NewInt32(0)
+	q.Push(func() error {
+		defer wg.Done()
+		count := attempts.Inc()
+		if count == 1 {
+			return errors.New("first attempt fails")
+		}
+		return nil
+	})
+
+	go q.Run(stop)
+
+	wg.Wait()
+	assert.Equal(t, attempts.Load(), int32(2))
+}
+
+func TestMaxRetriesExceeded(t *testing.T) {
+	q := NewQueueWithMaxRetries(1*time.Millisecond, 2)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	wg := sync.WaitGroup{}
+	wg.Add(3)
+	attempts := atomic.NewInt32(0)
+	q.Push(func() error {
+		defer wg.Done()
+		attempts.Inc()
+		return errors.New("always fails")
+	})
+
+	go q.Run(stop)
+
+	wg.Wait()
+	assert.Equal(t, attempts.Load(), int32(3))
+}

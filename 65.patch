@@ -1,0 +1,150 @@
+diff --git a/pkg/queue/instance.go b/pkg/queue/instance.go
+index bb831ff39f..058994c64b 100644
+--- a/pkg/queue/instance.go
++++ b/pkg/queue/instance.go
+@@ -31,6 +31,7 @@ type queueTask struct {
+ 	task        Task
+ 	enqueueTime time.Time
+ 	startTime   time.Time
++	retries     int
+ }
+ 
+ // Instance of work tickets processed using a rate-limiting loop
+@@ -51,12 +52,13 @@ type Instance interface {
+ }
+ 
+ type queueImpl struct {
+-	delay     time.Duration
+-	tasks     []*queueTask
+-	cond      *sync.Cond
+-	closing   bool
+-	closed    chan struct{}
+-	closeOnce *sync.Once
++	delay      time.Duration
++	maxRetries int
++	tasks      []*queueTask
++	cond       *sync.Cond
++	closing    bool
++	closed     chan struct{}
++	closeOnce  *sync.Once
+ 	// initialSync indicates the queue has initially "synced".
+ 	initialSync  *atomic.Bool
+ 	id           string
+@@ -79,6 +81,26 @@ func NewWithSync(f func(), name string) Instance {
+ func NewQueueWithID(errorDelay time.Duration, name string) Instance {
+ 	return &queueImpl{
+ 		delay:       errorDelay,
++		maxRetries:  -1,
++		tasks:       make([]*queueTask, 0),
++		closing:     false,
++		closed:      make(chan struct{}),
++		closeOnce:   &sync.Once{},
++		initialSync: atomic.NewBool(false),
++		cond:        sync.NewCond(&sync.Mutex{}),
++		id:          name,
++		metrics:     newQueueMetrics(name),
++	}
++}
++
++func NewQueueWithMaxRetries(errorDelay time.Duration, maxRetries int) Instance {
++	return NewQueueWithMaxRetriesAndID(errorDelay, maxRetries, rand.String(10))
++}
++
++func NewQueueWithMaxRetriesAndID(errorDelay time.Duration, maxRetries int, name string) Instance {
++	return &queueImpl{
++		delay:       errorDelay,
++		maxRetries:  maxRetries,
+ 		tasks:       make([]*queueTask, 0),
+ 		closing:     false,
+ 		closed:      make(chan struct{}),
+@@ -100,6 +122,17 @@ func (q *queueImpl) Push(item Task) {
+ 	q.cond.Signal()
+ }
+ 
++func (q *queueImpl) pushTask(t *queueTask) {
++	q.cond.L.Lock()
++	defer q.cond.L.Unlock()
++	if !q.closing {
++		t.enqueueTime = time.Now()
++		q.tasks = append(q.tasks, t)
++		q.metrics.depth.RecordInt(int64(len(q.tasks)))
++	}
++	q.cond.Signal()
++}
++
+ func (q *queueImpl) Closed() <-chan struct{} {
+ 	return q.closed
+ }
+@@ -139,11 +172,16 @@ func (q *queueImpl) processNextItem() bool {
+ 
+ 	// Run the task.
+ 	if err := task.task(); err != nil {
+-		delay := q.delay
+-		log.Infof("Work item handle failed (%v), retry after delay %v", err, delay)
+-		time.AfterFunc(delay, func() {
+-			q.Push(task.task)
+-		})
++		task.retries++
++		if q.maxRetries >= 0 && task.retries > q.maxRetries {
++			log.Infof("Work item handle failed (%v), max retries %d exceeded, dropping task", err, q.maxRetries)
++		} else {
++			delay := q.delay
++			log.Infof("Work item handle failed (%v), retry after delay %v (attempt %d)", err, delay, task.retries)
++			time.AfterFunc(delay, func() {
++				q.pushTask(task)
++			})
++		}
+ 	}
+ 	q.metrics.workDuration.Record(time.Since(task.startTime).Seconds())
+ 
+diff --git a/pkg/queue/instance_test.go b/pkg/queue/instance_test.go
+index bea41cfe3e..03096c0591 100644
+--- a/pkg/queue/instance_test.go
++++ b/pkg/queue/instance_test.go
+@@ -165,3 +165,46 @@ func TestSync(t *testing.T) {
+ 	close(stop)
+ 	assert.NoError(t, WaitForClose(q, time.Second))
+ }
++
++func TestRetryThenSuccess(t *testing.T) {
++	q := NewQueueWithMaxRetries(1*time.Millisecond, 3)
++	stop := make(chan struct{})
++	defer close(stop)
++
++	wg := sync.WaitGroup{}
++	wg.Add(2)
++	attempts := atomic.NewInt32(0)
++	q.Push(func() error {
++		defer wg.Done()
++		count := attempts.Inc()
++		if count == 1 {
++			return errors.New("first attempt fails")
++		}
++		return nil
++	})
++
++	go q.Run(stop)
++
++	wg.Wait()
++	assert.Equal(t, attempts.Load(), int32(2))
++}
++
++func TestMaxRetriesExceeded(t *testing.T) {
++	q := NewQueueWithMaxRetries(1*time.Millisecond, 2)
++	stop := make(chan struct{})
++	defer close(stop)
++
++	wg := sync.WaitGroup{}
++	wg.Add(3)
++	attempts := atomic.NewInt32(0)
++	q.Push(func() error {
++		defer wg.Done()
++		attempts.Inc()
++		return errors.New("always fails")
++	})
++
++	go q.Run(stop)
++
++	wg.Wait()
++	assert.Equal(t, attempts.Load(), int32(3))
++}
