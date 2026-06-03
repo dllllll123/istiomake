@@ -96,6 +96,7 @@ func TestWasmCache(t *testing.T) {
 		initialCachedModules   map[moduleKey]cacheEntry
 		initialCachedChecksums map[string]*checksumEntry
 		fetchURL               string
+		cacheDir               string
 		purgeInterval          time.Duration
 		wasmModuleExpiry       time.Duration
 		checkPurgeTimeout      time.Duration
@@ -127,7 +128,28 @@ func TestWasmCache(t *testing.T) {
 			wantVisitServer: true,
 		},
 		{
-			name: "cache hit",
+			name:                   "cache miss with nonexistent cache dir",
+			initialCachedModules:   map[moduleKey]cacheEntry{},
+			initialCachedChecksums: map[string]*checksumEntry{},
+			fetchURL:               ts.URL,
+			cacheDir:               filepath.Join("missing", "cache"),
+			getOptions: GetOptions{
+				Checksum:        httpDataCheckSum,
+				ResourceName:    "namespace.resource",
+				ResourceVersion: "0",
+				RequestTimeout:  time.Second * 10,
+			},
+			wantCachedModules: map[moduleKey]*cacheEntry{
+				{name: ts.URL, checksum: httpDataCheckSum}: {modulePath: httpDataCheckSum + ".wasm"},
+			},
+			wantCachedChecksums: map[string]*checksumEntry{
+				ts.URL: {checksum: httpDataCheckSum, resourceVersionByResource: map[string]string{"namespace.resource": "0"}},
+			},
+			wantFileName:    fmt.Sprintf("%s.wasm", httpDataCheckSum),
+			wantVisitServer: true,
+		},
+		{
+			name:                   "cache hit",
 			initialCachedModules: map[moduleKey]cacheEntry{
 				{name: moduleNameFromURL(ts.URL), checksum: cacheHitSum}: {modulePath: "test.wasm"},
 			},
@@ -662,6 +684,10 @@ func TestWasmCache(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
+			cacheDir := tmpDir
+			if c.cacheDir != "" {
+				cacheDir = filepath.Join(tmpDir, c.cacheDir)
+			}
 			options := defaultOptions()
 			if c.purgeInterval != 0 {
 				options.PurgeInterval = c.purgeInterval
@@ -669,7 +695,7 @@ func TestWasmCache(t *testing.T) {
 			if c.wasmModuleExpiry != 0 {
 				options.ModuleExpiry = c.wasmModuleExpiry
 			}
-			cache := NewLocalFileCache(tmpDir, options)
+			cache := NewLocalFileCache(cacheDir, options)
 			cache.httpFetcher.initialBackoff = time.Microsecond
 			defer close(cache.stopChan)
 
@@ -677,7 +703,7 @@ func TestWasmCache(t *testing.T) {
 			initTime := time.Now()
 			cache.mux.Lock()
 			for k, m := range c.initialCachedModules {
-				filePath := generateModulePath(t, tmpDir, k.name, m.modulePath)
+				filePath := generateModulePath(t, cacheDir, k.name, m.modulePath)
 				err := os.WriteFile(filePath, []byte("data/\n"), 0o644)
 				if err != nil {
 					t.Fatalf("failed to write initial wasm module file %v", err)
@@ -700,9 +726,9 @@ func TestWasmCache(t *testing.T) {
 				cache.checksums[k] = m
 			}
 
-			// put the tmp dir into the module path.
+			// put the cache dir into the module path.
 			for k, m := range c.wantCachedModules {
-				c.wantCachedModules[k].modulePath = generateModulePath(t, tmpDir, k.name, m.modulePath)
+				c.wantCachedModules[k].modulePath = generateModulePath(t, cacheDir, k.name, m.modulePath)
 			}
 			cache.mux.Unlock()
 
@@ -761,7 +787,7 @@ func TestWasmCache(t *testing.T) {
 
 			cache.mux.Unlock()
 
-			wantFilePath := generateModulePath(t, tmpDir, moduleNameFromURL(c.fetchURL), c.wantFileName)
+			wantFilePath := generateModulePath(t, cacheDir, moduleNameFromURL(c.fetchURL), c.wantFileName)
 			if c.wantErrorMsgPrefix != "" {
 				if gotErr == nil {
 					t.Errorf("Wasm module cache lookup got no error, want error prefix `%v`", c.wantErrorMsgPrefix)

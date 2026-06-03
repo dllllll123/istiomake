@@ -189,7 +189,7 @@ func getModulePath(baseDir string, mkey moduleKey) (string, error) {
 	sha := sha256.Sum256([]byte(mkey.name))
 	hashedName := hex.EncodeToString(sha[:])
 	moduleDir := filepath.Join(baseDir, hashedName)
-	if err := os.Mkdir(moduleDir, 0o755); err != nil && !os.IsExist(err) {
+	if err := os.MkdirAll(moduleDir, 0o755); err != nil {
 		return "", err
 	}
 	return filepath.Join(moduleDir, fmt.Sprintf("%s.wasm", mkey.checksum)), nil
